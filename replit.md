@@ -1,45 +1,49 @@
-# [Project name]
+# LovePing Match
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+A Python Telegram dating bot where users register profiles, discover matches globally (with priority for Nigeria, Mexico, USA, Peru & Ecuador), and chat with mutual matches directly in Telegram.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- `python main.py` — run the bot (workflow: "LovePing Match Bot")
+- Required secret: `TELEGRAM_BOT_TOKEN` — from @BotFather on Telegram
 
 ## Stack
 
-- pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- Python 3.11
+- python-telegram-bot 22 (async, polling)
+- SQLAlchemy + SQLite (stored in `bot/data/loveping.db`)
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `bot/main.py` — app entry point, handlers registration
+- `bot/commands.py` — all command and callback logic
+- `bot/database.py` — SQLAlchemy models (User, Match, Message)
+- `bot/helpers.py` — keyboards and profile text formatting
+- `bot/states.py` — ConversationHandler states and constants
+- `bot/data/loveping.db` — SQLite database (auto-created)
+
+## Bot Commands
+
+- `/start` — Welcome message, detects existing profile
+- `/register` — Multi-step profile creation (name, age, gender, country, photo, bio)
+- `/find` — Browse potential matches; priority countries shown first
+- `/profile` — View your own profile with match count
+- `/help` — Full command reference
+- `/stopchat` — End an active chat relay session
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
-
-## Product
-
-_Describe the high-level user-facing capabilities of this app once they exist._
+- SQLite for simplicity; easy to swap to Postgres via `DATABASE_URL` env var
+- ConversationHandler for guided multi-step registration flow
+- In-bot message relay: matched users chat via the bot without exposing phone numbers
+- Priority countries (Nigeria, Mexico, USA, Peru, Ecuador) sorted to the top of /find results
+- Mutual like detection: when both users like each other, both get a "It's a Match!" notification
 
 ## User preferences
 
-_Populate as you build — explicit user instructions worth remembering across sessions._
+_Populate as you build._
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
-
-## Pointers
-
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- Bot uses polling mode; only one instance should run at a time
+- Photos are stored as Telegram file_ids (not local files) — they remain accessible as long as the bot token is valid

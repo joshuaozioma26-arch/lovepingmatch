@@ -1,0 +1,74 @@
+import os
+from sqlalchemy import (
+    create_engine, Column, Integer, String, Text,
+    DateTime, Boolean, ForeignKey
+)
+from sqlalchemy.orm import declarative_base, sessionmaker, relationship
+from datetime import datetime
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "data", "loveping.db")
+
+engine = create_engine(f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False})
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+Base = declarative_base()
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True)
+    telegram_id = Column(Integer, unique=True, nullable=False, index=True)
+    username = Column(String(64))
+    name = Column(String(128), nullable=False)
+    age = Column(Integer, nullable=False)
+    gender = Column(String(16), nullable=False)
+    country = Column(String(64), nullable=False)
+    bio = Column(Text, default="")
+    photo_file_id = Column(String(256))
+    is_active = Column(Boolean, default=True)
+    looking_for = Column(String(16), default="any")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    sent_likes = relationship("Match", foreign_keys="Match.from_user_id", back_populates="from_user")
+    received_likes = relationship("Match", foreign_keys="Match.to_user_id", back_populates="to_user")
+    sent_messages = relationship("Message", foreign_keys="Message.sender_id", back_populates="sender")
+
+
+class Match(Base):
+    __tablename__ = "matches"
+
+    id = Column(Integer, primary_key=True)
+    from_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    to_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    is_mutual = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    from_user = relationship("User", foreign_keys=[from_user_id], back_populates="sent_likes")
+    to_user = relationship("User", foreign_keys=[to_user_id], back_populates="received_likes")
+
+
+class Message(Base):
+    __tablename__ = "messages"
+
+    id = Column(Integer, primary_key=True)
+    sender_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    receiver_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    content = Column(Text)
+    photo_file_id = Column(String(256))
+    sent_at = Column(DateTime, default=datetime.utcnow)
+    is_read = Column(Boolean, default=False)
+
+    sender = relationship("User", foreign_keys=[sender_id], back_populates="sent_messages")
+
+
+def init_db():
+    Base.metadata.create_all(bind=engine)
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
