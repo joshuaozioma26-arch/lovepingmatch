@@ -1,5 +1,5 @@
 import logging
-from telegram import Update, ReplyKeyboardRemove
+from telegram import Update, ReplyKeyboardRemove, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import ContextTypes, ConversationHandler
 from sqlalchemy.orm import Session
 
@@ -442,6 +442,71 @@ async def _handle_stop_chat(query, context):
         f"Chat with *{partner_name}* ended. Use /find to discover more matches! 💘",
         parse_mode="Markdown"
     )
+
+
+async def cmd_matches(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    db: Session = SessionLocal()
+    try:
+        me = db.query(User).filter_by(telegram_id=update.effective_user.id).first()
+        if not me:
+            await update.message.reply_text(
+                "You need a profile first! Use /register to create one. 💘"
+            )
+            return
+
+        mutual = (
+            db.query(Match)
+            .filter(Match.is_mutual == True)
+            .filter(
+                (Match.from_user_id == me.id) | (Match.to_user_id == me.id)
+            )
+            .all()
+        )
+
+        if not mutual:
+            await update.message.reply_text(
+                "💔 No mutual matches yet.\n\nUse /find to browse profiles and like someone — "
+                "when they like you back, it's a match! 💘"
+            )
+            return
+
+        await update.message.reply_text(
+            f"💘 *Your Matches ({len(mutual)})*\n\nTap a name to start chatting!",
+            parse_mode="Markdown"
+        )
+
+        for match in mutual:
+            partner = (
+                db.query(User).filter_by(id=match.to_user_id).first()
+                if match.from_user_id == me.id
+                else db.query(User).filter_by(id=match.from_user_id).first()
+            )
+            if not partner:
+                continue
+
+            text = profile_text(partner)
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(
+                    "💬 Chat with " + partner.name,
+                    callback_data=f"chat:{partner.telegram_id}"
+                )]
+            ])
+
+            if partner.photo_file_id:
+                await update.message.reply_photo(
+                    photo=partner.photo_file_id,
+                    caption=text,
+                    parse_mode="Markdown",
+                    reply_markup=kb
+                )
+            else:
+                await update.message.reply_text(
+                    text,
+                    parse_mode="Markdown",
+                    reply_markup=kb
+                )
+    finally:
+        db.close()
 
 
 async def cmd_stopchat(update: Update, context: ContextTypes.DEFAULT_TYPE):
