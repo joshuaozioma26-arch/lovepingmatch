@@ -1,5 +1,6 @@
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
-from .states import GENDER_OPTIONS, LOOKING_FOR_OPTIONS, REPORT_REASONS
+from .states import GENDER_OPTIONS, REPORT_REASONS
+from .premium import is_founder, is_premium_user, founder_badges, premium_badge
 
 
 def gender_keyboard():
@@ -10,24 +11,17 @@ def gender_keyboard():
     )
 
 
-def looking_for_keyboard():
-    return ReplyKeyboardMarkup(
-        [[KeyboardButton(g)] for g in LOOKING_FOR_OPTIONS],
-        one_time_keyboard=True,
-        resize_keyboard=True
-    )
-
-
-def match_action_keyboard(candidate_id: int):
+def match_action_keyboard(candidate_tg_id: int):
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("💚 Like", callback_data=f"like:{candidate_id}"),
-            InlineKeyboardButton("❌ Skip", callback_data=f"skip:{candidate_id}"),
+            InlineKeyboardButton("💚 Like",     callback_data=f"like:{candidate_tg_id}"),
+            InlineKeyboardButton("❌ Skip",      callback_data=f"skip:{candidate_tg_id}"),
         ],
         [
-            InlineKeyboardButton("⏭ Next", callback_data=f"next:{candidate_id}"),
-            InlineKeyboardButton("🚩 Report", callback_data=f"report:{candidate_id}"),
+            InlineKeyboardButton("⏭ Next",      callback_data=f"next:{candidate_tg_id}"),
+            InlineKeyboardButton("📩 Request",  callback_data=f"msgreq:{candidate_tg_id}"),
         ],
+        [InlineKeyboardButton("🚩 Report",      callback_data=f"report:{candidate_tg_id}")],
     ])
 
 
@@ -47,22 +41,41 @@ def report_reason_keyboard(target_tg_id: int):
     return InlineKeyboardMarkup(rows)
 
 
+FLAG_MAP = {
+    "nigeria": "🇳🇬", "mexico": "🇲🇽", "united states": "🇺🇸", "usa": "🇺🇸",
+    "peru": "🇵🇪", "ecuador": "🇪🇨", "uk": "🇬🇧", "united kingdom": "🇬🇧",
+    "canada": "🇨🇦", "brazil": "🇧🇷", "ghana": "🇬🇭", "kenya": "🇰🇪",
+    "south africa": "🇿🇦", "india": "🇮🇳", "colombia": "🇨🇴", "argentina": "🇦🇷",
+    "spain": "🇪🇸", "france": "🇫🇷", "germany": "🇩🇪", "italy": "🇮🇹",
+    "philippines": "🇵🇭", "indonesia": "🇮🇩", "pakistan": "🇵🇰", "egypt": "🇪🇬",
+    "turkey": "🇹🇷", "ukraine": "🇺🇦", "russia": "🇷🇺", "china": "🇨🇳",
+    "japan": "🇯🇵", "south korea": "🇰🇷", "thailand": "🇹🇭", "vietnam": "🇻🇳",
+    "malaysia": "🇲🇾", "singapore": "🇸🇬", "australia": "🇦🇺", "new zealand": "🇳🇿",
+    "morocco": "🇲🇦", "ethiopia": "🇪🇹", "tanzania": "🇹🇿", "zimbabwe": "🇿🇼",
+    "angola": "🇦🇴", "cameroon": "🇨🇲", "senegal": "🇸🇳", "ivory coast": "🇨🇮",
+    "chile": "🇨🇱", "venezuela": "🇻🇪", "bolivia": "🇧🇴", "paraguay": "🇵🇾",
+    "uruguay": "🇺🇾", "costa rica": "🇨🇷", "panama": "🇵🇦", "cuba": "🇨🇺",
+    "dominican republic": "🇩🇴", "haiti": "🇭🇹", "jamaica": "🇯🇲",
+}
+
+
 def profile_text(user) -> str:
-    flag_map = {
-        "nigeria": "🇳🇬", "mexico": "🇲🇽", "united states": "🇺🇸", "usa": "🇺🇸",
-        "peru": "🇵🇪", "ecuador": "🇪🇨", "uk": "🇬🇧", "united kingdom": "🇬🇧",
-        "canada": "🇨🇦", "brazil": "🇧🇷", "ghana": "🇬🇭", "kenya": "🇰🇪",
-        "south africa": "🇿🇦", "india": "🇮🇳", "colombia": "🇨🇴", "argentina": "🇦🇷",
-    }
     country_lower = (user.country or "").lower()
-    flag = flag_map.get(country_lower, "🌍")
+    flag = FLAG_MAP.get(country_lower, "🌍")
 
     gender_icon = {"man": "👨", "woman": "👩", "non-binary": "🧑"}.get(
         (user.gender or "").lower(), "🧑"
     )
 
+    # Build badge string
+    badges = ""
+    if is_founder(user.telegram_id):
+        badges = f" {founder_badges()}"
+    elif is_premium_user(user):
+        badges = f" {premium_badge()}"
+
     lines = [
-        f"💘 *{user.name}*, {user.age}",
+        f"💘 *{user.name}*{badges}, {user.age}",
         f"{gender_icon} {user.gender}  •  {flag} {user.country}",
     ]
     if user.bio:

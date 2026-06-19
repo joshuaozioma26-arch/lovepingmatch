@@ -30,9 +30,20 @@ class User(Base):
     looking_for = Column(String(16), default="any")
     created_at = Column(DateTime, default=datetime.utcnow)
 
+    # Language & translation
+    language = Column(String(10), default="en")
+    daily_translation_count = Column(Integer, default=0)
+    translation_reset_date = Column(DateTime)
+
+    # Premium
+    is_premium = Column(Boolean, default=False)
+    premium_expires_at = Column(DateTime, nullable=True)
+
     sent_likes = relationship("Match", foreign_keys="Match.from_user_id", back_populates="from_user")
     received_likes = relationship("Match", foreign_keys="Match.to_user_id", back_populates="to_user")
     sent_messages = relationship("Message", foreign_keys="Message.sender_id", back_populates="sender")
+    sent_requests = relationship("MessageRequest", foreign_keys="MessageRequest.from_user_id", back_populates="from_user")
+    received_requests = relationship("MessageRequest", foreign_keys="MessageRequest.to_user_id", back_populates="to_user")
 
 
 class Match(Base):
@@ -60,6 +71,22 @@ class Message(Base):
     is_read = Column(Boolean, default=False)
 
     sender = relationship("User", foreign_keys=[sender_id], back_populates="sent_messages")
+
+
+class MessageRequest(Base):
+    __tablename__ = "message_requests"
+
+    id = Column(Integer, primary_key=True)
+    from_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    to_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    message = Column(Text, nullable=False)
+    photo_file_id = Column(String(256))
+    # status: pending / accepted / declined
+    status = Column(String(16), default="pending")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    from_user = relationship("User", foreign_keys=[from_user_id], back_populates="sent_requests")
+    to_user = relationship("User", foreign_keys=[to_user_id], back_populates="received_requests")
 
 
 class Report(Base):

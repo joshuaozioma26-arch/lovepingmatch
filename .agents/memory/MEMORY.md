@@ -1,0 +1,1 @@
+- [LovePing feature map](loveping-features.md) — which file handles which feature; translation, founder, message requests, Paystack status

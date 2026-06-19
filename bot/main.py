@@ -1,6 +1,7 @@
 import os
 import logging
 import time
+import signal
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
     CallbackQueryHandler, ConversationHandler, filters
@@ -8,13 +9,19 @@ from telegram.ext import (
 from telegram.error import NetworkError, TimedOut, RetryAfter, Conflict
 
 from .database import init_db
-from .states import RegistrationState
+from .states import RegistrationState, EditProfileState
 from .commands import (
     cmd_start, cmd_help, cmd_profile, cmd_find, cmd_matches,
-    cmd_unmatch, cmd_report, cmd_stopchat,
+    cmd_unmatch, cmd_report, cmd_stopchat, cmd_wholikedme, cmd_cancel_req,
     cmd_register, reg_name, reg_age, reg_gender, reg_country,
     reg_photo, reg_bio, reg_skip_bio, reg_cancel,
     handle_callback, relay_message
+)
+from .msgrequest import cmd_requests
+from .editprofile import (
+    cmd_editprofile, edit_menu_callback, edit_cancel,
+    edit_receive_name, edit_receive_age, edit_receive_gender,
+    edit_receive_country, edit_receive_photo, edit_receive_bio, edit_skip_bio
 )
 from .admin import (
     cmd_admin, admin_receive_password, admin_cancel,
@@ -27,6 +34,28 @@ logging.basicConfig(
     level=logging.INFO
 )
 logger = logging.getLogger(__name__)
+
+PID_FILE = os.path.join(os.path.dirname(__file__), "data", "bot.pid")
+
+
+def _acquire_pid_lock():
+    if os.path.exists(PID_FILE):
+        try:
+            old_pid = int(open(PID_FILE).read().strip())
+            os.kill(old_pid, signal.SIGKILL)
+            logger.warning(f"Killed stale bot instance (PID {old_pid})")
+            time.sleep(2)
+        except (ProcessLookupError, ValueError, OSError):
+            pass
+    with open(PID_FILE, "w") as f:
+        f.write(str(os.getpid()))
+
+
+def _release_pid_lock():
+    try:
+        os.remove(PID_FILE)
+    except FileNotFoundError:
+        pass
 
 
 def build_app() -> Application:
@@ -44,7 +73,7 @@ def build_app() -> Application:
         .build()
     )
 
-    # Registration conversation
+    # ── Registration conversation ─────────────────────────────────────────────
     reg_conv = ConversationHandler(
         entry_points=[CommandHandler("register", cmd_register)],
         states={
@@ -62,7 +91,26 @@ def build_app() -> Application:
         allow_reentry=True,
     )
 
-    # Admin conversation — password gate + menu interactions
+    # ── Edit profile conversation ─────────────────────────────────────────────
+    edit_conv = ConversationHandler(
+        entry_points=[CommandHandler("editprofile", cmd_editprofile)],
+        states={
+            EditProfileState.MENU:    [CallbackQueryHandler(edit_menu_callback, pattern=r"^edit:")],
+            EditProfileState.NAME:    [MessageHandler(filters.TEXT & ~filters.COMMAND, edit_receive_name)],
+            EditProfileState.AGE:     [MessageHandler(filters.TEXT & ~filters.COMMAND, edit_receive_age)],
+            EditProfileState.GENDER:  [MessageHandler(filters.TEXT & ~filters.COMMAND, edit_receive_gender)],
+            EditProfileState.COUNTRY: [MessageHandler(filters.TEXT & ~filters.COMMAND, edit_receive_country)],
+            EditProfileState.PHOTO:   [MessageHandler(filters.PHOTO, edit_receive_photo)],
+            EditProfileState.BIO:     [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, edit_receive_bio),
+                CommandHandler("skip", edit_skip_bio),
+            ],
+        },
+        fallbacks=[CommandHandler("cancel", edit_cancel)],
+        allow_reentry=True,
+    )
+
+    # ── Admin conversation ────────────────────────────────────────────────────
     admin_conv = ConversationHandler(
         entry_points=[CommandHandler("admin", cmd_admin)],
         states={
@@ -87,18 +135,30 @@ def build_app() -> Application:
         per_message=False,
     )
 
-    app.add_handler(CommandHandler("start",    cmd_start))
-    app.add_handler(CommandHandler("help",     cmd_help))
-    app.add_handler(CommandHandler("profile",  cmd_profile))
-    app.add_handler(CommandHandler("find",     cmd_find))
-    app.add_handler(CommandHandler("matches",  cmd_matches))
-    app.add_handler(CommandHandler("unmatch",  cmd_unmatch))
-    app.add_handler(CommandHandler("report",   cmd_report))
-    app.add_handler(CommandHandler("stopchat", cmd_stopchat))
+    # ── Command handlers ──────────────────────────────────────────────────────
+    app.add_handler(CommandHandler("start",       cmd_start))
+    app.add_handler(CommandHandler("help",        cmd_help))
+    app.add_handler(CommandHandler("profile",     cmd_profile))
+    app.add_handler(CommandHandler("find",        cmd_find))
+    app.add_handler(CommandHandler("matches",     cmd_matches))
+    app.add_handler(CommandHandler("unmatch",     cmd_unmatch))
+    app.add_handler(CommandHandler("report",      cmd_report))
+    app.add_handler(CommandHandler("stopchat",    cmd_stopchat))
+    app.add_handler(CommandHandler("wholikedme",  cmd_wholikedme))
+    app.add_handler(CommandHandler("requests",    cmd_requests))
+    app.add_handler(CommandHandler("cancel_req",  cmd_cancel_req))
+
+    # ── Conversations ─────────────────────────────────────────────────────────
     app.add_handler(reg_conv)
+    app.add_handler(edit_conv)
     app.add_handler(admin_conv)
+
+    # ── Callbacks (non-conversation) ──────────────────────────────────────────
     app.add_handler(CallbackQueryHandler(handle_callback))
+
     app.add_error_handler(error_handler)
+
+    # ── Message relay (catch-all text/photo) ──────────────────────────────────
     app.add_handler(MessageHandler(
         (filters.TEXT | filters.PHOTO) & ~filters.COMMAND,
         relay_message
@@ -110,7 +170,6 @@ def build_app() -> Application:
 async def error_handler(update, context):
     err = context.error
     if isinstance(err, Conflict):
-        # Re-raise so run_polling exits — main() will wait and retry
         logger.warning("Conflict detected — stopping polling to wait for session expiry")
         raise err
     elif isinstance(err, (NetworkError, TimedOut)):
@@ -121,36 +180,11 @@ async def error_handler(update, context):
         logger.error(f"Unhandled error: {err}", exc_info=err)
 
 
-PID_FILE = os.path.join(os.path.dirname(__file__), "data", "bot.pid")
-
-
-def _acquire_pid_lock():
-    """Kill any stale instance sharing our PID file before starting."""
-    if os.path.exists(PID_FILE):
-        try:
-            old_pid = int(open(PID_FILE).read().strip())
-            import signal
-            os.kill(old_pid, signal.SIGKILL)
-            logger.warning(f"Killed stale bot instance (PID {old_pid})")
-            time.sleep(2)
-        except (ProcessLookupError, ValueError):
-            pass  # Already gone
-    with open(PID_FILE, "w") as f:
-        f.write(str(os.getpid()))
-
-
-def _release_pid_lock():
-    try:
-        os.remove(PID_FILE)
-    except FileNotFoundError:
-        pass
-
-
 def main():
     init_db()
     _acquire_pid_lock()
 
-    conflict_wait = 35   # seconds to let Telegram's stale session expire
+    conflict_wait = 35
     crash_wait    = 10
 
     while True:
@@ -161,7 +195,6 @@ def main():
                 drop_pending_updates=True,
                 allowed_updates=["message", "callback_query"],
             )
-            # Reached only on clean shutdown (SIGTERM)
             logger.info("Bot stopped gracefully.")
             _release_pid_lock()
             break
