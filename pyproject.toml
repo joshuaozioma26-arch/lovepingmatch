@@ -5,7 +5,10 @@ description = "Add your description here"
 requires-python = ">=3.11"
 dependencies = [
     "aiofiles>=25.1.0",
+    "deep-translator>=1.11.4",
+    "langdetect>=1.0.9",
     "pillow>=12.2.0",
     "python-telegram-bot[job-queue]>=22.8",
+    "requests>=2.34.2",
     "sqlalchemy>=2.0.51",
 ]
