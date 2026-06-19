@@ -5,7 +5,7 @@ from telegram.ext import (
     Application, CommandHandler, MessageHandler,
     CallbackQueryHandler, ConversationHandler, filters
 )
-from telegram.error import NetworkError, TimedOut, RetryAfter
+from telegram.error import NetworkError, TimedOut, RetryAfter, Conflict
 
 from .database import init_db
 from .states import RegistrationState
@@ -18,8 +18,8 @@ from .commands import (
 )
 from .admin import (
     cmd_admin, admin_receive_password, admin_cancel,
-    admin_callback, admin_text_input,
-    ADMIN_LOGIN, ADMIN_MENU
+    admin_callback, admin_text_input, admin_broadcast_receive,
+    ADMIN_LOGIN, ADMIN_MENU, ADMIN_BROADCAST
 )
 
 logging.basicConfig(
@@ -73,6 +73,12 @@ def build_app() -> Application:
                 CallbackQueryHandler(admin_callback, pattern=r"^adm:"),
                 MessageHandler(filters.TEXT & ~filters.COMMAND, admin_text_input),
             ],
+            ADMIN_BROADCAST: [
+                MessageHandler(
+                    (filters.TEXT | filters.PHOTO) & ~filters.COMMAND,
+                    admin_broadcast_receive
+                ),
+            ],
         },
         fallbacks=[CommandHandler("cancel", admin_cancel)],
         allow_reentry=True,
@@ -91,13 +97,8 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("stopchat", cmd_stopchat))
     app.add_handler(reg_conv)
     app.add_handler(admin_conv)
-
-    # Non-admin callback queries (like, skip, chat, unmatch, report reason…)
     app.add_handler(CallbackQueryHandler(handle_callback))
-
     app.add_error_handler(error_handler)
-
-    # Message relay — catches all text/photo not in a conversation
     app.add_handler(MessageHandler(
         (filters.TEXT | filters.PHOTO) & ~filters.COMMAND,
         relay_message
@@ -108,39 +109,77 @@ def build_app() -> Application:
 
 async def error_handler(update, context):
     err = context.error
-    if isinstance(err, (NetworkError, TimedOut)):
-        logger.warning(f"Network issue (will auto-recover): {err}")
+    if isinstance(err, Conflict):
+        # Re-raise so run_polling exits — main() will wait and retry
+        logger.warning("Conflict detected — stopping polling to wait for session expiry")
+        raise err
+    elif isinstance(err, (NetworkError, TimedOut)):
+        logger.warning(f"Network issue (PTB will auto-recover): {err}")
     elif isinstance(err, RetryAfter):
-        logger.warning(f"Rate-limited by Telegram — retry after {err.retry_after}s")
+        logger.warning(f"Rate-limited — retry after {err.retry_after}s")
     else:
         logger.error(f"Unhandled error: {err}", exc_info=err)
 
 
+PID_FILE = os.path.join(os.path.dirname(__file__), "data", "bot.pid")
+
+
+def _acquire_pid_lock():
+    """Kill any stale instance sharing our PID file before starting."""
+    if os.path.exists(PID_FILE):
+        try:
+            old_pid = int(open(PID_FILE).read().strip())
+            import signal
+            os.kill(old_pid, signal.SIGKILL)
+            logger.warning(f"Killed stale bot instance (PID {old_pid})")
+            time.sleep(2)
+        except (ProcessLookupError, ValueError):
+            pass  # Already gone
+    with open(PID_FILE, "w") as f:
+        f.write(str(os.getpid()))
+
+
+def _release_pid_lock():
+    try:
+        os.remove(PID_FILE)
+    except FileNotFoundError:
+        pass
+
+
 def main():
     init_db()
+    _acquire_pid_lock()
 
-    retry_delay = 5
-    max_delay   = 120
+    conflict_wait = 35   # seconds to let Telegram's stale session expire
+    crash_wait    = 10
 
     while True:
+        logger.info("💘 LovePing Match bot connecting…")
         try:
-            logger.info("💘 LovePing Match bot starting…")
             app = build_app()
             app.run_polling(
                 drop_pending_updates=True,
                 allowed_updates=["message", "callback_query"],
             )
+            # Reached only on clean shutdown (SIGTERM)
             logger.info("Bot stopped gracefully.")
+            _release_pid_lock()
             break
-        except NetworkError as e:
-            logger.warning(f"Network error: {e} — restarting in {retry_delay}s…")
-        except TimedOut as e:
-            logger.warning(f"Timed out: {e} — restarting in {retry_delay}s…")
-        except Exception as e:
-            logger.error(f"Unexpected crash: {e} — restarting in {retry_delay}s…", exc_info=True)
 
-        time.sleep(retry_delay)
-        retry_delay = min(retry_delay * 2, max_delay)
+        except Conflict:
+            logger.warning(
+                f"Conflict with another polling session. "
+                f"Waiting {conflict_wait}s for Telegram to expire the old connection…"
+            )
+            time.sleep(conflict_wait)
+
+        except (NetworkError, TimedOut) as e:
+            logger.warning(f"Network error: {e} — retrying in {crash_wait}s…")
+            time.sleep(crash_wait)
+
+        except Exception as e:
+            logger.error(f"Unexpected crash: {e} — retrying in {crash_wait}s…", exc_info=True)
+            time.sleep(crash_wait)
 
 
 if __name__ == "__main__":

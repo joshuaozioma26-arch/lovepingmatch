@@ -9,8 +9,9 @@ logger = logging.getLogger(__name__)
 
 # ─── Admin auth state ─────────────────────────────────────────────────────────
 
-ADMIN_LOGIN = 1
-ADMIN_MENU  = 2
+ADMIN_LOGIN      = 1
+ADMIN_MENU       = 2
+ADMIN_BROADCAST  = 3
 
 REPORTS_PER_PAGE = 5
 
@@ -87,6 +88,7 @@ async def _send_admin_menu(message, context):
         [InlineKeyboardButton("🔍 Look Up User",    callback_data="adm:lookup")],
         [InlineKeyboardButton("🚫 Ban User",         callback_data="adm:ban_prompt")],
         [InlineKeyboardButton("✅ Unban User",        callback_data="adm:unban_prompt")],
+        [InlineKeyboardButton("📢 Broadcast Message", callback_data="adm:broadcast")],
         [InlineKeyboardButton("📊 Stats",            callback_data="adm:stats")],
         [InlineKeyboardButton("🔒 Logout",           callback_data="adm:logout")],
     ])
@@ -146,6 +148,16 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🔍 Enter the *Telegram ID* or *name* to look up:",
             parse_mode="Markdown"
         )
+
+    elif action == "broadcast":
+        await query.message.reply_text(
+            "📢 *Broadcast Message*\n\n"
+            "Send your message now — it can be text or a photo with caption.\n"
+            "It will be delivered to all active users.\n\n"
+            "Send /cancel to abort.",
+            parse_mode="Markdown"
+        )
+        return ADMIN_BROADCAST
 
     elif action == "stats":
         await _show_stats(query, context)
@@ -481,6 +493,67 @@ async def _lookup_user(update, context, raw: str):
             await update.message.reply_text(text, parse_mode="Markdown", reply_markup=kb)
     finally:
         db.close()
+
+
+# ─── Broadcast ───────────────────────────────────────────────────────────────
+
+async def admin_broadcast_receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authed(context):
+        return ConversationHandler.END
+
+    db = SessionLocal()
+    try:
+        active_users = db.query(User).filter_by(is_active=True).all()
+    finally:
+        db.close()
+
+    total   = len(active_users)
+    sent    = 0
+    failed  = 0
+
+    progress_msg = await update.message.reply_text(
+        f"📢 Sending broadcast to *{total}* users…",
+        parse_mode="Markdown"
+    )
+
+    for user in active_users:
+        try:
+            if update.message.photo:
+                photo_id = update.message.photo[-1].file_id
+                caption  = update.message.caption or ""
+                await context.bot.send_photo(
+                    chat_id=user.telegram_id,
+                    photo=photo_id,
+                    caption=f"📢 *LovePing Match Announcement*\n\n{caption}",
+                    parse_mode="Markdown"
+                )
+            else:
+                await context.bot.send_message(
+                    chat_id=user.telegram_id,
+                    text=f"📢 *LovePing Match Announcement*\n\n{update.message.text}",
+                    parse_mode="Markdown"
+                )
+            sent += 1
+        except Exception as e:
+            logger.warning(f"Broadcast failed for {user.telegram_id}: {e}")
+            failed += 1
+
+    try:
+        await progress_msg.delete()
+    except Exception:
+        pass
+
+    await update.message.reply_text(
+        f"✅ *Broadcast complete!*\n\n"
+        f"📨 Delivered: *{sent}*\n"
+        f"❌ Failed: *{failed}* (users who blocked the bot)\n"
+        f"👥 Total: *{total}*",
+        parse_mode="Markdown",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("🏠 Back to Menu", callback_data="adm:menu")
+        ]])
+    )
+    return ADMIN_MENU
 
 
 # ─── Stats ───────────────────────────────────────────────────────────────────
