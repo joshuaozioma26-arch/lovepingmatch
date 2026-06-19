@@ -16,6 +16,11 @@ from .commands import (
     reg_photo, reg_bio, reg_skip_bio, reg_cancel,
     handle_callback, relay_message
 )
+from .admin import (
+    cmd_admin, admin_receive_password, admin_cancel,
+    admin_callback, admin_text_input,
+    ADMIN_LOGIN, ADMIN_MENU
+)
 
 logging.basicConfig(
     format="%(asctime)s — %(name)s — %(levelname)s — %(message)s",
@@ -39,6 +44,7 @@ def build_app() -> Application:
         .build()
     )
 
+    # Registration conversation
     reg_conv = ConversationHandler(
         entry_points=[CommandHandler("register", cmd_register)],
         states={
@@ -56,6 +62,25 @@ def build_app() -> Application:
         allow_reentry=True,
     )
 
+    # Admin conversation — password gate + menu interactions
+    admin_conv = ConversationHandler(
+        entry_points=[CommandHandler("admin", cmd_admin)],
+        states={
+            ADMIN_LOGIN: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, admin_receive_password),
+            ],
+            ADMIN_MENU: [
+                CallbackQueryHandler(admin_callback, pattern=r"^adm:"),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, admin_text_input),
+            ],
+        },
+        fallbacks=[CommandHandler("cancel", admin_cancel)],
+        allow_reentry=True,
+        per_user=True,
+        per_chat=True,
+        per_message=False,
+    )
+
     app.add_handler(CommandHandler("start",    cmd_start))
     app.add_handler(CommandHandler("help",     cmd_help))
     app.add_handler(CommandHandler("profile",  cmd_profile))
@@ -65,10 +90,14 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("report",   cmd_report))
     app.add_handler(CommandHandler("stopchat", cmd_stopchat))
     app.add_handler(reg_conv)
+    app.add_handler(admin_conv)
+
+    # Non-admin callback queries (like, skip, chat, unmatch, report reason…)
     app.add_handler(CallbackQueryHandler(handle_callback))
 
     app.add_error_handler(error_handler)
 
+    # Message relay — catches all text/photo not in a conversation
     app.add_handler(MessageHandler(
         (filters.TEXT | filters.PHOTO) & ~filters.COMMAND,
         relay_message
@@ -91,7 +120,7 @@ def main():
     init_db()
 
     retry_delay = 5
-    max_delay = 120
+    max_delay   = 120
 
     while True:
         try:
