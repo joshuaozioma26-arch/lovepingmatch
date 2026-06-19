@@ -1,5 +1,5 @@
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
-from .states import GENDER_OPTIONS, LOOKING_FOR_OPTIONS, PRIORITY_COUNTRIES
+from .states import GENDER_OPTIONS, LOOKING_FOR_OPTIONS, REPORT_REASONS
 
 
 def gender_keyboard():
@@ -24,7 +24,10 @@ def match_action_keyboard(candidate_id: int):
             InlineKeyboardButton("💚 Like", callback_data=f"like:{candidate_id}"),
             InlineKeyboardButton("❌ Skip", callback_data=f"skip:{candidate_id}"),
         ],
-        [InlineKeyboardButton("⏭ Next", callback_data=f"next:{candidate_id}")],
+        [
+            InlineKeyboardButton("⏭ Next", callback_data=f"next:{candidate_id}"),
+            InlineKeyboardButton("🚩 Report", callback_data=f"report:{candidate_id}"),
+        ],
     ])
 
 
@@ -33,6 +36,15 @@ def chat_keyboard(partner_telegram_id: int):
         [InlineKeyboardButton("💬 Send Message", callback_data=f"chat:{partner_telegram_id}")],
         [InlineKeyboardButton("🚫 Stop Chatting", callback_data="stopchat")],
     ])
+
+
+def report_reason_keyboard(target_tg_id: int):
+    rows = []
+    for reason in REPORT_REASONS:
+        safe = reason.replace(" ", "_").replace("/", "-")
+        rows.append([InlineKeyboardButton(reason, callback_data=f"report_reason:{target_tg_id}:{safe}")])
+    rows.append([InlineKeyboardButton("❌ Cancel", callback_data="report_cancel")])
+    return InlineKeyboardMarkup(rows)
 
 
 def profile_text(user) -> str:

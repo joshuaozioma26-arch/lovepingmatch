@@ -11,8 +11,9 @@ from .database import init_db
 from .states import RegistrationState
 from .commands import (
     cmd_start, cmd_help, cmd_profile, cmd_find, cmd_matches,
-    cmd_register, cmd_stopchat,
-    reg_name, reg_age, reg_gender, reg_country, reg_photo, reg_bio, reg_skip_bio, reg_cancel,
+    cmd_unmatch, cmd_report, cmd_stopchat,
+    cmd_register, reg_name, reg_age, reg_gender, reg_country,
+    reg_photo, reg_bio, reg_skip_bio, reg_cancel,
     handle_callback, relay_message
 )
 
@@ -38,7 +39,6 @@ def build_app() -> Application:
         .build()
     )
 
-    # Registration conversation
     reg_conv = ConversationHandler(
         entry_points=[CommandHandler("register", cmd_register)],
         states={
@@ -56,19 +56,19 @@ def build_app() -> Application:
         allow_reentry=True,
     )
 
-    app.add_handler(CommandHandler("start",   cmd_start))
-    app.add_handler(CommandHandler("help",    cmd_help))
-    app.add_handler(CommandHandler("profile", cmd_profile))
-    app.add_handler(CommandHandler("find",    cmd_find))
-    app.add_handler(CommandHandler("matches", cmd_matches))
+    app.add_handler(CommandHandler("start",    cmd_start))
+    app.add_handler(CommandHandler("help",     cmd_help))
+    app.add_handler(CommandHandler("profile",  cmd_profile))
+    app.add_handler(CommandHandler("find",     cmd_find))
+    app.add_handler(CommandHandler("matches",  cmd_matches))
+    app.add_handler(CommandHandler("unmatch",  cmd_unmatch))
+    app.add_handler(CommandHandler("report",   cmd_report))
     app.add_handler(CommandHandler("stopchat", cmd_stopchat))
     app.add_handler(reg_conv)
     app.add_handler(CallbackQueryHandler(handle_callback))
 
-    # Global error handler
     app.add_error_handler(error_handler)
 
-    # Message relay — catches all text/photo not handled by conversation
     app.add_handler(MessageHandler(
         (filters.TEXT | filters.PHOTO) & ~filters.COMMAND,
         relay_message
@@ -101,7 +101,6 @@ def main():
                 drop_pending_updates=True,
                 allowed_updates=["message", "callback_query"],
             )
-            # run_polling only exits when told to stop (SIGTERM)
             logger.info("Bot stopped gracefully.")
             break
         except NetworkError as e:

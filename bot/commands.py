@@ -3,11 +3,11 @@ from telegram import Update, ReplyKeyboardRemove, InlineKeyboardMarkup, InlineKe
 from telegram.ext import ContextTypes, ConversationHandler
 from sqlalchemy.orm import Session
 
-from .database import SessionLocal, User, Match, Message
-from .states import RegistrationState, ChatState
+from .database import SessionLocal, User, Match, Message, Report
+from .states import RegistrationState, REPORT_REASONS
 from .helpers import (
-    gender_keyboard, looking_for_keyboard, match_action_keyboard,
-    chat_keyboard, profile_text
+    gender_keyboard, match_action_keyboard,
+    chat_keyboard, profile_text, report_reason_keyboard
 )
 
 logger = logging.getLogger(__name__)
@@ -24,13 +24,14 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user:
         await update.message.reply_text(
             f"💘 Welcome back to *LovePing Match*, {user.name}!\n\n"
-            "Use /find to discover new matches, /profile to view your profile, or /help for all commands.",
+            "Use /find to discover new matches, /matches to see your mutual matches, "
+            "/profile to view your profile, or /help for all commands.",
             parse_mode="Markdown"
         )
     else:
         await update.message.reply_text(
             "💘 *Welcome to LovePing Match!*\n\n"
-            "Find your perfect match globally — with a special focus on Nigeria, Mexico, USA, Peru and Ecuador.\n\n"
+            "Find your perfect match globally — with a special focus on Mexico, USA, Peru and Ecuador.\n\n"
             "To get started, use /register to create your profile.\n"
             "Type /help to see all available commands.",
             parse_mode="Markdown"
@@ -45,11 +46,15 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/start — Welcome message\n"
         "/register — Create or update your dating profile\n"
         "/find — Browse potential matches\n"
+        "/matches — View all your mutual matches\n"
+        "/unmatch — Remove a mutual match\n"
+        "/report — Report a user for safety\n"
         "/profile — View your own profile\n"
         "/help — Show this help message\n\n"
         "💡 *Tips*\n"
         "• Like someone and if they like you back, it's a match! 🎉\n"
         "• Matched users can chat and send photos directly in Telegram.\n"
+        "• Keep the community safe — report anyone who makes you uncomfortable. 🚩\n"
         "• Be respectful and kind — love starts with kindness. 💚",
         parse_mode="Markdown"
     )
@@ -72,7 +77,7 @@ async def cmd_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
             db.query(Match)
             .filter(Match.is_mutual == True)
             .filter(
-                ((Match.from_user_id == user.id) | (Match.to_user_id == user.id))
+                (Match.from_user_id == user.id) | (Match.to_user_id == user.id)
             )
             .count()
         )
@@ -143,7 +148,7 @@ async def reg_gender(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return RegistrationState.GENDER
     context.user_data["gender"] = gender
     await update.message.reply_text(
-        "🌍 Which country are you from?\n\nJust type your country name (e.g. Nigeria, Mexico, USA, Peru, Ecuador…)",
+        "🌍 Which country are you from?\n\nJust type your country name (e.g. Mexico, USA, Peru, Ecuador…)",
         reply_markup=ReplyKeyboardRemove()
     )
     return RegistrationState.COUNTRY
@@ -252,14 +257,13 @@ async def cmd_find(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-        # IDs already liked or already mutual
         already_liked = {
             m.to_user_id for m in db.query(Match).filter_by(from_user_id=me.id).all()
         }
         already_liked.add(me.id)
 
-        # Priority: same priority countries first, then everyone else
-        PRIORITY = ["nigeria", "mexico", "united states", "usa", "peru", "ecuador"]
+        # Mexico, USA, Peru, Ecuador shown first (Nigeria removed from boost)
+        PRIORITY = ["mexico", "united states", "usa", "peru", "ecuador"]
 
         def country_priority(u):
             return 0 if u.country.lower() in PRIORITY else 1
@@ -300,7 +304,173 @@ async def _show_candidate(update, context, db, me, candidate):
         await update.message.reply_text(text, parse_mode="Markdown", reply_markup=kb)
 
 
-# ─── Callback query handler (like / skip / next / chat / stopchat) ───────────
+# ─── /matches ────────────────────────────────────────────────────────────────
+
+async def cmd_matches(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    db: Session = SessionLocal()
+    try:
+        me = db.query(User).filter_by(telegram_id=update.effective_user.id).first()
+        if not me:
+            await update.message.reply_text(
+                "You need a profile first! Use /register to create one. 💘"
+            )
+            return
+
+        mutual = (
+            db.query(Match)
+            .filter(Match.is_mutual == True)
+            .filter(
+                (Match.from_user_id == me.id) | (Match.to_user_id == me.id)
+            )
+            .all()
+        )
+
+        if not mutual:
+            await update.message.reply_text(
+                "💔 No mutual matches yet.\n\nUse /find to browse profiles and like someone — "
+                "when they like you back, it's a match! 💘"
+            )
+            return
+
+        await update.message.reply_text(
+            f"💘 *Your Matches ({len(mutual)})*\n\nTap a button to chat, unmatch, or report.",
+            parse_mode="Markdown"
+        )
+
+        for match in mutual:
+            partner = (
+                db.query(User).filter_by(id=match.to_user_id).first()
+                if match.from_user_id == me.id
+                else db.query(User).filter_by(id=match.from_user_id).first()
+            )
+            if not partner:
+                continue
+
+            text = profile_text(partner)
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(f"💬 Chat", callback_data=f"chat:{partner.telegram_id}"),
+                 InlineKeyboardButton(f"💔 Unmatch", callback_data=f"unmatch:{partner.telegram_id}")],
+                [InlineKeyboardButton(f"🚩 Report", callback_data=f"report:{partner.telegram_id}")],
+            ])
+
+            if partner.photo_file_id:
+                await update.message.reply_photo(
+                    photo=partner.photo_file_id,
+                    caption=text,
+                    parse_mode="Markdown",
+                    reply_markup=kb
+                )
+            else:
+                await update.message.reply_text(
+                    text,
+                    parse_mode="Markdown",
+                    reply_markup=kb
+                )
+    finally:
+        db.close()
+
+
+# ─── /unmatch ────────────────────────────────────────────────────────────────
+
+async def cmd_unmatch(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    db: Session = SessionLocal()
+    try:
+        me = db.query(User).filter_by(telegram_id=update.effective_user.id).first()
+        if not me:
+            await update.message.reply_text("You need a profile first! Use /register. 💘")
+            return
+
+        mutual = (
+            db.query(Match)
+            .filter(Match.is_mutual == True)
+            .filter(
+                (Match.from_user_id == me.id) | (Match.to_user_id == me.id)
+            )
+            .all()
+        )
+
+        if not mutual:
+            await update.message.reply_text(
+                "💔 You have no mutual matches to unmatch from.\n\nUse /find to discover new people!"
+            )
+            return
+
+        await update.message.reply_text(
+            "💔 *Who would you like to unmatch?*\n\nSelect a person below:",
+            parse_mode="Markdown"
+        )
+
+        for match in mutual:
+            partner = (
+                db.query(User).filter_by(id=match.to_user_id).first()
+                if match.from_user_id == me.id
+                else db.query(User).filter_by(id=match.from_user_id).first()
+            )
+            if not partner:
+                continue
+
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    f"💔 Unmatch {partner.name}",
+                    callback_data=f"unmatch:{partner.telegram_id}"
+                )
+            ]])
+            await update.message.reply_text(
+                f"*{partner.name}*, {partner.age} — {partner.country}",
+                parse_mode="Markdown",
+                reply_markup=kb
+            )
+    finally:
+        db.close()
+
+
+# ─── /report ─────────────────────────────────────────────────────────────────
+
+async def cmd_report(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    db: Session = SessionLocal()
+    try:
+        me = db.query(User).filter_by(telegram_id=update.effective_user.id).first()
+        if not me:
+            await update.message.reply_text("You need a profile first! Use /register. 💘")
+            return
+
+        # Show people they've interacted with (liked or matched)
+        interacted_ids = set()
+        for m in db.query(Match).filter(
+            (Match.from_user_id == me.id) | (Match.to_user_id == me.id)
+        ).all():
+            interacted_ids.add(m.to_user_id if m.from_user_id == me.id else m.from_user_id)
+
+        if not interacted_ids:
+            await update.message.reply_text(
+                "🚩 To report someone, first browse profiles with /find and interact with them."
+            )
+            return
+
+        rows = []
+        for uid in interacted_ids:
+            person = db.query(User).filter_by(id=uid).first()
+            if person:
+                rows.append([InlineKeyboardButton(
+                    f"🚩 Report {person.name}",
+                    callback_data=f"report:{person.telegram_id}"
+                )])
+
+        if not rows:
+            await update.message.reply_text("No users to report at the moment.")
+            return
+
+        rows.append([InlineKeyboardButton("❌ Cancel", callback_data="report_cancel")])
+        await update.message.reply_text(
+            "🚩 *Report a User*\n\nWho would you like to report?",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup(rows)
+        )
+    finally:
+        db.close()
+
+
+# ─── Callback query handler ───────────────────────────────────────────────────
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -315,6 +485,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _handle_start_chat(query, context, int(data.split(":")[1]))
     elif data == "stopchat":
         await _handle_stop_chat(query, context)
+    elif data.startswith("unmatch:"):
+        await _handle_unmatch(query, context, int(data.split(":")[1]))
+    elif data.startswith("report:"):
+        await _handle_report_select(query, context, int(data.split(":")[1]))
+    elif data.startswith("report_reason:"):
+        _, target_tg_id, *reason_parts = data.split(":")
+        reason = ":".join(reason_parts).replace("_", " ").replace("-", "/")
+        await _handle_report_submit(query, context, int(target_tg_id), reason)
+    elif data == "report_cancel":
+        await query.message.reply_text("Report cancelled.")
 
 
 async def _handle_like(query, context, target_tg_id: int):
@@ -330,25 +510,19 @@ async def _handle_like(query, context, target_tg_id: int):
             match = Match(from_user_id=me.id, to_user_id=target.id)
             db.add(match)
 
-            # Check reverse like → mutual match
             reverse = db.query(Match).filter_by(from_user_id=target.id, to_user_id=me.id).first()
             if reverse:
                 match.is_mutual = True
                 reverse.is_mutual = True
                 db.commit()
 
-                # Notify both users
-                mutual_text = (
+                await query.message.reply_text(
                     f"🎉 *It's a Match!*\n\n"
                     f"You and *{target.name}* liked each other!\n"
-                    f"You can now chat. Use the button below to send a message. 💬"
-                )
-                await query.message.reply_text(
-                    mutual_text,
+                    f"You can now chat. Use the button below to send a message. 💬",
                     parse_mode="Markdown",
                     reply_markup=chat_keyboard(target.telegram_id)
                 )
-                # Notify the other user
                 try:
                     await context.bot.send_message(
                         chat_id=target.telegram_id,
@@ -398,6 +572,98 @@ async def _handle_next(query, context):
         db.close()
 
 
+# ─── Unmatch ──────────────────────────────────────────────────────────────────
+
+async def _handle_unmatch(query, context, partner_tg_id: int):
+    db: Session = SessionLocal()
+    try:
+        me = db.query(User).filter_by(telegram_id=query.from_user.id).first()
+        partner = db.query(User).filter_by(telegram_id=partner_tg_id).first()
+        if not me or not partner:
+            await query.message.reply_text("Could not find that user.")
+            return
+
+        # Remove both directions of the match
+        deleted = 0
+        for m in db.query(Match).filter(
+            ((Match.from_user_id == me.id) & (Match.to_user_id == partner.id)) |
+            ((Match.from_user_id == partner.id) & (Match.to_user_id == me.id))
+        ).all():
+            db.delete(m)
+            deleted += 1
+        db.commit()
+
+        # End active chat if they were chatting
+        if context.user_data.get("chatting_with") == partner_tg_id:
+            context.user_data.pop("chatting_with", None)
+            context.user_data.pop("chatting_with_name", None)
+
+        await query.message.reply_text(
+            f"💔 You've unmatched *{partner.name}*. They will no longer appear in your matches.\n\n"
+            "Use /find to discover new people! 💘",
+            parse_mode="Markdown"
+        )
+
+        # Silently notify partner
+        try:
+            await context.bot.send_message(
+                chat_id=partner.telegram_id,
+                text="💔 A connection has ended. Use /find to discover new matches! 💘"
+            )
+        except Exception:
+            pass
+    finally:
+        db.close()
+
+
+# ─── Report ───────────────────────────────────────────────────────────────────
+
+async def _handle_report_select(query, context, target_tg_id: int):
+    db: Session = SessionLocal()
+    try:
+        target = db.query(User).filter_by(telegram_id=target_tg_id).first()
+        if not target:
+            await query.message.reply_text("Could not find that user.")
+            return
+        context.user_data["report_target_tg_id"] = target_tg_id
+        await query.message.reply_text(
+            f"🚩 *Reporting {target.name}*\n\nWhat is the reason for this report?",
+            parse_mode="Markdown",
+            reply_markup=report_reason_keyboard(target_tg_id)
+        )
+    finally:
+        db.close()
+
+
+async def _handle_report_submit(query, context, target_tg_id: int, reason: str):
+    db: Session = SessionLocal()
+    try:
+        me = db.query(User).filter_by(telegram_id=query.from_user.id).first()
+        target = db.query(User).filter_by(telegram_id=target_tg_id).first()
+        if not me or not target:
+            await query.message.reply_text("Could not complete the report.")
+            return
+
+        report = Report(
+            reporter_id=me.id,
+            reported_id=target.id,
+            reason=reason
+        )
+        db.add(report)
+        db.commit()
+        context.user_data.pop("report_target_tg_id", None)
+
+        await query.message.reply_text(
+            f"✅ *Report submitted.*\n\n"
+            f"Thank you for helping keep LovePing safe. "
+            f"We take all reports seriously and will review *{target.name}*'s profile.\n\n"
+            f"If you feel unsafe, you can also use /unmatch to remove this person from your matches.",
+            parse_mode="Markdown"
+        )
+    finally:
+        db.close()
+
+
 # ─── In-bot chat relay ────────────────────────────────────────────────────────
 
 async def _handle_start_chat(query, context, partner_tg_id: int):
@@ -409,7 +675,6 @@ async def _handle_start_chat(query, context, partner_tg_id: int):
             await query.message.reply_text("Could not find that user.")
             return
 
-        # Verify mutual match
         is_match = (
             db.query(Match)
             .filter_by(from_user_id=me.id, to_user_id=partner.id, is_mutual=True)
@@ -444,71 +709,6 @@ async def _handle_stop_chat(query, context):
     )
 
 
-async def cmd_matches(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    db: Session = SessionLocal()
-    try:
-        me = db.query(User).filter_by(telegram_id=update.effective_user.id).first()
-        if not me:
-            await update.message.reply_text(
-                "You need a profile first! Use /register to create one. 💘"
-            )
-            return
-
-        mutual = (
-            db.query(Match)
-            .filter(Match.is_mutual == True)
-            .filter(
-                (Match.from_user_id == me.id) | (Match.to_user_id == me.id)
-            )
-            .all()
-        )
-
-        if not mutual:
-            await update.message.reply_text(
-                "💔 No mutual matches yet.\n\nUse /find to browse profiles and like someone — "
-                "when they like you back, it's a match! 💘"
-            )
-            return
-
-        await update.message.reply_text(
-            f"💘 *Your Matches ({len(mutual)})*\n\nTap a name to start chatting!",
-            parse_mode="Markdown"
-        )
-
-        for match in mutual:
-            partner = (
-                db.query(User).filter_by(id=match.to_user_id).first()
-                if match.from_user_id == me.id
-                else db.query(User).filter_by(id=match.from_user_id).first()
-            )
-            if not partner:
-                continue
-
-            text = profile_text(partner)
-            kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton(
-                    "💬 Chat with " + partner.name,
-                    callback_data=f"chat:{partner.telegram_id}"
-                )]
-            ])
-
-            if partner.photo_file_id:
-                await update.message.reply_photo(
-                    photo=partner.photo_file_id,
-                    caption=text,
-                    parse_mode="Markdown",
-                    reply_markup=kb
-                )
-            else:
-                await update.message.reply_text(
-                    text,
-                    parse_mode="Markdown",
-                    reply_markup=kb
-                )
-    finally:
-        db.close()
-
-
 async def cmd_stopchat(update: Update, context: ContextTypes.DEFAULT_TYPE):
     partner_name = context.user_data.pop("chatting_with_name", "your match")
     context.user_data.pop("chatting_with", None)
@@ -523,7 +723,7 @@ async def cmd_stopchat(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def relay_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     partner_tg_id = context.user_data.get("chatting_with")
     if not partner_tg_id:
-        return  # Not in a chat session, ignore
+        return
 
     db: Session = SessionLocal()
     try:

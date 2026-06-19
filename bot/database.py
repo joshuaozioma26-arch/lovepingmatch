@@ -62,6 +62,20 @@ class Message(Base):
     sender = relationship("User", foreign_keys=[sender_id], back_populates="sent_messages")
 
 
+class Report(Base):
+    __tablename__ = "reports"
+
+    id = Column(Integer, primary_key=True)
+    reporter_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    reported_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    reason = Column(String(128), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    reviewed = Column(Boolean, default=False)
+
+    reporter = relationship("User", foreign_keys=[reporter_id])
+    reported = relationship("User", foreign_keys=[reported_id])
+
+
 def init_db():
     Base.metadata.create_all(bind=engine)
 
