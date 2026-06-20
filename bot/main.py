@@ -13,6 +13,7 @@ from .states import RegistrationState, EditProfileState
 from .commands import (
     cmd_start, cmd_help, cmd_profile, cmd_find, cmd_matches,
     cmd_unmatch, cmd_report, cmd_stopchat, cmd_wholikedme, cmd_cancel_req,
+    cmd_premium,
     cmd_register, reg_name, reg_age, reg_gender, reg_country,
     reg_photo, reg_bio, reg_skip_bio, reg_cancel,
     handle_callback, relay_message
@@ -147,6 +148,7 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("wholikedme",  cmd_wholikedme))
     app.add_handler(CommandHandler("requests",    cmd_requests))
     app.add_handler(CommandHandler("cancel_req",  cmd_cancel_req))
+    app.add_handler(CommandHandler("premium",     cmd_premium))
 
     # ── Conversations ─────────────────────────────────────────────────────────
     app.add_handler(reg_conv)

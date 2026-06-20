@@ -9,7 +9,8 @@ from .helpers import (
     gender_keyboard, match_action_keyboard,
     chat_keyboard, profile_text, report_reason_keyboard
 )
-from .premium import is_founder, is_premium_user, premium_features_text
+from .premium import is_founder, is_premium_user, premium_features_text, local_price_str
+from .states import PLANS
 from .translate import try_translate_message, translations_remaining
 from .msgrequest import handle_request_response, cmd_requests
 
@@ -547,6 +548,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _handle_msgreq_prompt(query, context, int(data.split(":")[1]))
     elif data.startswith("mreq_"):
         await handle_request_response(update, context)
+    elif data.startswith("buy:"):
+        await handle_buy_callback(update, context)
 
 
 async def _handle_like(query, context, target_tg_id: int):
@@ -858,3 +861,103 @@ async def _send_message_request_inline(update: Update, context: ContextTypes.DEF
     context.user_data.pop("msg_req_target_name", None)
     # Call the shared handler
     await _recv(update, context)
+
+
+# ─── /premium ─────────────────────────────────────────────────────────────────
+
+async def cmd_premium(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    db: Session = SessionLocal()
+    try:
+        me = db.query(User).filter_by(telegram_id=update.effective_user.id).first()
+        country = me.country if me else ""
+        founder = is_founder(update.effective_user.id)
+        already_premium = me and is_premium_user(me) if me else False
+    finally:
+        db.close()
+
+    # ── Founder: special message ──────────────────────────────────────────────
+    if founder:
+        await update.message.reply_text(
+            "👑 *You're the LovePing Founder!*\n\n"
+            "All premium features are yours permanently — no payment needed:\n\n"
+            "✅ Unlimited likes\n"
+            "✅ See who liked you (/wholikedme)\n"
+            "✅ Profile boost (shown first in /find)\n"
+            "✅ Unlimited auto-translation in chat\n\n"
+            "Thank you for building LovePing. 💘",
+            parse_mode="Markdown"
+        )
+        return
+
+    # ── Already premium ───────────────────────────────────────────────────────
+    if already_premium:
+        exp = me.premium_expires_at.strftime("%d %b %Y") if me.premium_expires_at else "?"
+        await update.message.reply_text(
+            f"⭐ *You're already Premium!*\n\n"
+            f"Your plan is active until *{exp}*.\n\n"
+            "Enjoy your benefits:\n"
+            "✅ Unlimited likes\n"
+            "✅ See who liked you (/wholikedme)\n"
+            "✅ Profile boost\n"
+            "✅ Unlimited chat translation 🌐\n\n"
+            "Your premium will be renewed automatically when it expires.",
+            parse_mode="Markdown"
+        )
+        return
+
+    # ── Plan cards ────────────────────────────────────────────────────────────
+    weekly  = local_price_str("weekly",  country)
+    monthly = local_price_str("monthly", country)
+    yearly  = local_price_str("yearly",  country)
+
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"💳 Weekly  — {weekly}",  callback_data="buy:weekly")],
+        [InlineKeyboardButton(f"💳 Monthly — {monthly}", callback_data="buy:monthly")],
+        [InlineKeyboardButton(f"💎 Yearly  — {yearly}",  callback_data="buy:yearly")],
+    ])
+
+    await update.message.reply_text(
+        "💎 *LovePing Match Premium*\n\n"
+        "Unlock everything with a Premium plan:\n\n"
+        "✅ *Unlimited likes* — like as many people as you want\n"
+        "✅ *See who liked you* — never miss a connection\n"
+        "✅ *Profile boost* — appear first in /find results\n"
+        "✅ *Unlimited translation* — chat in any language 🌐\n\n"
+        "━━━━━━━━━━━━━━\n"
+        f"📅 *Weekly*  — {weekly}\n"
+        f"🗓 *Monthly* — {monthly}\n"
+        f"🏆 *Yearly*  — {yearly} _(best value)_\n"
+        "━━━━━━━━━━━━━━\n\n"
+        "💳 Payments powered by *Paystack* — secure, fast, and supports cards, bank transfer & USSD.\n\n"
+        "Tap a plan to subscribe 👇",
+        parse_mode="Markdown",
+        reply_markup=kb
+    )
+
+
+async def handle_buy_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handles buy:weekly / buy:monthly / buy:yearly callbacks."""
+    query = update.callback_query
+    await query.answer()
+    plan_key = query.data.split(":")[1]
+    plan = PLANS.get(plan_key)
+    if not plan:
+        return
+
+    import os
+    has_paystack = bool(os.environ.get("PAYSTACK_SECRET_KEY"))
+    if not has_paystack:
+        await query.message.reply_text(
+            f"⏳ *Payment coming soon!*\n\n"
+            f"The *{plan['label']}* plan (₦{plan['price_ngn']:,}) will be available once Paystack is connected.\n\n"
+            "We'll notify all users when payments go live! 💘",
+            parse_mode="Markdown"
+        )
+        return
+
+    # Paystack live — generate payment link (placeholder for full integration)
+    await query.message.reply_text(
+        f"💳 Redirecting you to pay for the *{plan['label']}* plan (₦{plan['price_ngn']:,})…\n\n"
+        "_(Paystack checkout link will appear here once fully integrated)_",
+        parse_mode="Markdown"
+    )
