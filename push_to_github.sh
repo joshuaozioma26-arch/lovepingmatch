@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run this once from the Shell tab: bash push_to_github.sh
+# Run this from the Shell tab: bash push_to_github.sh
 set -e
 
 GH_USER="joshuaozioma26-arch"
@@ -23,10 +23,11 @@ echo "Staging files..."
 git add -A
 
 echo "Committing..."
-git diff --cached --quiet && echo "Nothing new to commit." || git commit -m "LovePing Match — initial push"
+git diff --cached --quiet && echo "Nothing new to commit." || git commit -m "Fix: add missing columns migration for existing SQLite deployments"
 
 echo "Pushing to GitHub..."
 git push github main
 
 echo ""
 echo "Done! View your repo at: https://github.com/${GH_USER}/${GH_REPO}"
+echo "Redeploy on Render.com to apply the fix."

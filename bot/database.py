@@ -1,7 +1,7 @@
 import os
 from sqlalchemy import (
     create_engine, Column, Integer, String, Text,
-    DateTime, Boolean, ForeignKey
+    DateTime, Boolean, ForeignKey, text
 )
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from datetime import datetime
@@ -103,8 +103,42 @@ class Report(Base):
     reported = relationship("User", foreign_keys=[reported_id])
 
 
+def _existing_columns(conn, table: str) -> set:
+    rows = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+    return {row[1] for row in rows}  # row[1] is the column name
+
+
+def run_migrations():
+    """
+    Safe ALTER TABLE migrations for SQLite.
+    Adds any columns that exist in the ORM model but are missing from the
+    live database (e.g. after a schema update on an existing deployment).
+    Existing rows and data are untouched.
+    """
+    with engine.connect() as conn:
+        existing = _existing_columns(conn, "users")
+
+        new_columns = {
+            "language":                "VARCHAR(10)  DEFAULT 'en'",
+            "daily_translation_count": "INTEGER      DEFAULT 0",
+            "translation_reset_date":  "DATETIME",
+            "is_premium":              "BOOLEAN      DEFAULT 0",
+            "premium_expires_at":      "DATETIME",
+            "looking_for":             "VARCHAR(16)  DEFAULT 'any'",
+        }
+
+        for col, definition in new_columns.items():
+            if col not in existing:
+                conn.execute(
+                    text(f"ALTER TABLE users ADD COLUMN {col} {definition}")
+                )
+
+        conn.commit()
+
+
 def init_db():
     Base.metadata.create_all(bind=engine)
+    run_migrations()
 
 
 def get_db():
